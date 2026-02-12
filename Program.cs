@@ -92,7 +92,7 @@ namespace DriverMatchingV2
             return candidates.Take(order.TopK).Select(x => x.point).ToList();
         }
 
-        private int DistanceSq(int x1, int y1, int x2, int y2)
+        private static int DistanceSq(int x1, int y1, int x2, int y2)
         {
             int dx = x1 - x2;
             int dy = y1 - y2;
@@ -197,6 +197,81 @@ namespace DriverMatchingV2
         }
     }
 
+    public class KDBTreeMatcher
+    {
+        private readonly KDNode root;
+
+        public KDBTreeMatcher(List<Point> drivers)
+        {
+            root = BuildKDBTree(drivers, 0);
+        }
+
+        public List<Point> FindNearest(OrderRequest order)
+        {
+            var candidates = new List<(int dist, Point point)>();
+            SearchKNN(root, order, candidates, order.TopK);
+
+            candidates.Sort((a, b) =>
+            {
+                int distCmp = a.dist.CompareTo(b.dist);
+                return distCmp != 0 ? distCmp : a.point.DriverId.CompareTo(b.point.DriverId);
+            });
+
+            return candidates.Take(order.TopK).Select(x => x.point).ToList();
+        }
+
+        private void SearchKNN(KDNode node, OrderRequest order, List<(int dist, Point point)> candidates, int k)
+        {
+            if (node == null) return;
+
+            int dist = DistanceSq(order.X, order.Y, node.Point.X, node.Point.Y);
+            if (candidates.Count < k || dist < candidates.Max(c => c.dist))
+            {
+                candidates.Add((dist, node.Point));
+                if (candidates.Count > k)
+                    candidates.Remove(candidates.Max());
+            }
+
+            int axis = node.Depth % 2;
+            KDNode first = axis == 0 ? node.Left : node.Right;
+            KDNode second = axis == 0 ? node.Right : node.Left;
+
+            bool goLeft = (axis == 0 ? order.X : order.Y) < (axis == 0 ? node.Point.X : node.Point.Y);
+
+            SearchKNN(goLeft ? first : second, order, candidates, k);
+
+            int diff = (axis == 0 ? order.X : order.Y) - (axis == 0 ? node.Point.X : node.Point.Y);
+            if (diff * diff < candidates.Max(c => c.dist))
+                SearchKNN(goLeft ? second : first, order, candidates, k);
+        }
+
+        private KDNode BuildKDBTree(List<Point> drivers, int depth)
+        {
+            if (drivers.Count == 0) return null;
+
+            int axis = depth % 2;
+            drivers.Sort((a, b) => axis == 0 ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+
+            int median = drivers.Count / 2;
+            var node = new KDNode
+            {
+                Point = drivers[median],
+                Depth = depth,
+                Left = BuildKDBTree(drivers.Take(median).ToList(), depth + 1),
+                Right = BuildKDBTree(drivers.Skip(median + 1).ToList(), depth + 1)
+            };
+
+            return node;
+        }
+
+        private static int DistanceSq(int x1, int y1, int x2, int y2)
+        {
+            int dx = x1 - x2;
+            int dy = y1 - y2;
+            return dx * dx + dy * dy;
+        }
+    }
+
     public struct Rect
     {
         public int X, Y, Width, Height;
@@ -207,6 +282,13 @@ namespace DriverMatchingV2
         public Rect Bounds;
         public List<Point> Points = new List<Point>();
         public QuadTreeNode NW, NE, SW, SE;
+    }
+
+    public class KDNode
+    {
+        public Point Point;
+        public int Depth;
+        public KDNode Left, Right;
     }
 
     class Program
@@ -232,6 +314,12 @@ namespace DriverMatchingV2
             var quadMatcher = new QuadTreeMatcher(drivers);
             var quadResult = quadMatcher.FindNearest(order);
             foreach (var driver in quadResult)
+                Console.WriteLine($"ID={driver.DriverId}, Pos=({driver.X},{driver.Y})");
+
+            Console.WriteLine("\n=== KD-Tree ===");
+            var kdMatcher = new KDBTreeMatcher(drivers);
+            var kdResult = kdMatcher.FindNearest(order);
+            foreach (var driver in kdResult)
                 Console.WriteLine($"ID={driver.DriverId}, Pos=({driver.X},{driver.Y})");
 
             Console.ReadKey();
